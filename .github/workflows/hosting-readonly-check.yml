@@ -103,6 +103,48 @@ jobs:
                   raise PreflightError("SSH-Hostidentitaet nicht bestaetigt")
               return key
           
+          class ProcessFailure(PreflightError):
+              REASONS = frozenset(("PERMISSION_DENIED", "AUTH_UNSUPPORTED", "HOST_KEY_FAILURE",
+                                   "TRANSPORT_CLOSED", "TRANSPORT_RESET", "TRANSPORT_REFUSED",
+                                   "TIMEOUT", "OTHER"))
+              def __init__(self, reason):
+                  self.reason = reason if reason in self.REASONS else "OTHER"
+                  super().__init__(self.reason)
+
+          def ssh_reason(stderr):
+              # Fixed categories only. No raw text, identifiers or auth-method list leaves this function.
+              lines = [line.strip().lower() for line in stderr[-16384:].splitlines()]
+              if any(line == "host key verification failed." or
+                     "remote host identification has changed!" in line or
+                     "no matching host key type found." in line for line in lines):
+                  return "HOST_KEY_FAILURE"
+              if any("connection timed out" in line or
+                     "operation timed out" in line for line in lines):
+                  return "TIMEOUT"
+              if any("connection refused" in line for line in lines):
+                  return "TRANSPORT_REFUSED"
+              if any("connection reset by" in line for line in lines):
+                  return "TRANSPORT_RESET"
+              if any("connection closed by" in line or
+                     "closed by remote host" in line or
+                     "broken pipe" in line for line in lines):
+                  return "TRANSPORT_CLOSED"
+              denied = False
+              for line in lines:
+                  if line in ("no supported authentication methods available.",
+                              "no supported authentication methods available",
+                              "no authentication methods available.",
+                              "no authentication methods available"):
+                      return "AUTH_UNSUPPORTED"
+                  match = re.fullmatch(r"(?:[^\s]+@[^\s]+:\s*)?permission denied(?:\s*\(([a-z0-9-]+(?:,[a-z0-9-]+)*)\))?\.?", line)
+                  if match:
+                      if match.group(1) and "password" not in match.group(1).split(","):
+                          return "AUTH_UNSUPPORTED"
+                      denied = True
+                  if line == "permission denied, please try again.":
+                      denied = True
+              return "PERMISSION_DENIED" if denied else "OTHER"
+
           def run_checked(argv, env, timeout):
               # Do not log subprocess arguments, errors, remote banners or credentials.
               try:
@@ -110,13 +152,16 @@ jobs:
                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                           text=True, encoding="utf-8", errors="replace",
                                           timeout=timeout, start_new_session=True)
-              except (OSError, subprocess.TimeoutExpired):
-                  raise PreflightError("SSH-Pruefprozess nicht erfolgreich") from None
+              except subprocess.TimeoutExpired:
+                  raise ProcessFailure("TIMEOUT") from None
+              except OSError:
+                  raise ProcessFailure("OTHER") from None
               if result.returncode:
-                  raise PreflightError("SSH-Pruefprozess nicht erfolgreich")
+                  # 255 denotes an SSH error; other exit statuses may belong to the remote command.
+                  reason = ssh_reason(result.stderr) if argv[0] == "ssh" and result.returncode == 255 else "OTHER"
+                  raise ProcessFailure(reason) from None
               return result.stdout
-          
-          
+
           def probe(env, run=run_checked):
               host, user, password, fingerprint, port = validate(env)
               if port != 22:
@@ -160,8 +205,14 @@ jobs:
                           host, REMOTE]
                   try:
                       output = run(argv, auth, 45)
+                  except ProcessFailure as error:
+                      raise PreflightError("SYMBIOVITA SSH-Anmeldung oder Sitzung nicht erfolgreich\n"
+                                           "SYMBIOVITA_SSH_STAGE=SSH_PROCESS_FAILED\n"
+                                           "SYMBIOVITA_SSH_REASON=" + error.reason) from None
                   except PreflightError:
-                      raise PreflightError("SYMBIOVITA SSH-Anmeldung oder Sitzung nicht erfolgreich") from None
+                      raise PreflightError("SYMBIOVITA SSH-Anmeldung oder Sitzung nicht erfolgreich\n"
+                                           "SYMBIOVITA_SSH_STAGE=SSH_PROCESS_FAILED\n"
+                                           "SYMBIOVITA_SSH_REASON=OTHER") from None
               lines = set(line.strip() for line in output.splitlines())
               if "SYMBIOVITA_SSH_CONNECTION=OK" not in lines:
                   raise PreflightError("SYMBIOVITA SSH-Erfolgsmarker fehlt")
