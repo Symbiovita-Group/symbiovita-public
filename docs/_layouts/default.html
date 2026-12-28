@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="{{ site.description | escape }}">
+  <meta name="referrer" content="no-referrer">
+  <title>{{ page.title | escape }} | Symbiovita Group</title>
+  <link rel="icon" href="https://symbiovita.eu/wp-content/uploads/2025/06/cropped-file_0000000069b06246a3c4ffeaa0dba372-e1748810205561.png" type="image/png">
+  <link rel="stylesheet" href="{{ '/assets/css/style.css' | relative_url }}">
+</head>
+<body>
+  <a class="skip" href="#inhalt">Zum Inhalt springen</a>
+  <header class="site-header">
+    <div class="shell header-inner">
+      <a class="brand" href="{{ '/' | relative_url }}" aria-label="Symbiovita Group – Startseite">
+        <img src="https://symbiovita.eu/wp-content/uploads/2025/06/cropped-file_0000000069b06246a3c4ffeaa0dba372-e1748810205561.png" alt="" width="350" height="350" referrerpolicy="no-referrer">
+        <span>SYMBIOVITA<span class="brand-sub">GROUP</span></span>
+      </a>
+      <nav aria-label="Hauptnavigation">
+        <ul class="nav-list">
+          <li><a href="#mission">Mission</a></li>
+          <li><a href="#struktur">Struktur</a></li>
+          <li><a href="#wohnen">Wohnprojekte</a></li>
+          <li><a href="#kontakt">Kontakt</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+  <main id="inhalt" tabindex="-1">
+    {{ content }}
+  </main>
+  <footer class="site-footer">
+    <div class="shell footer-inner">
+      <div><strong>Symbiovita Group</strong><p>Menschen und Tiere im Einklang.</p></div>
+      <nav aria-label="Rechtliches und Originalwebsite">
+        <ul class="nav-list">
+          <li><a href="https://symbiovita.eu/">Originalwebsite</a></li>
+          <li><a href="https://symbiovita.eu/impressum/">Impressum</a></li>
+          <li><a href="https://symbiovita.eu/datenschutzerklaerung/">Datenschutz</a></li>
+        </ul>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>
