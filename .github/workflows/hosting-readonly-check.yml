@@ -1,0 +1,207 @@
+# SYMBIOVITA – read-only hosting connectivity check; version 1.0; 2026-12-28
+# Manual dispatch only. No account identifiers, deployment, or secret logging.
+name: SYMBIOVITA - ALL-INKL SSH Verbindung lesend pruefen
+"on":
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: 'connection = bestehender SSH-Lesetest; diagnostics = nur geheime Werte auf Format prüfen, ohne Netzwerk'
+        type: choice
+        options: [connection, diagnostics]
+        default: connection
+        required: true
+permissions: {}
+concurrency:
+  group: symbiovita-ssh-readonly-test
+  cancel-in-progress: false
+jobs:
+  ssh-readonly-preflight:
+    if: ${{ github.repository == 'Symbiovita-Group/symbiovita-public' && github.ref == 'refs/heads/main_symbiovita_group' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: SYMBIOVITA Hostfingerabdruck und SSH-Lesezugang pruefen
+        env:
+          SYMBIOVITA_PROBE_SCOPE: ${{ inputs.scope }}
+          SSH_HOST: ${{ secrets.SYMBIOVITA_SSH_HOST_TMM_MCP_SERVER }}
+          SSH_USER: ${{ secrets.SYMBIOVITA_SSH_USER_TMM_MCP_SERVER }}
+          SSH_PASSWORD: ${{ secrets.SYMBIOVITA_SSH_PASSWORD_TMM_MCP_SERVER }}
+          SSH_FINGERPRINT: ${{ secrets.SYMBIOVITA_SSH_FINGERPRINT_TMM_MCP_SERVER }}
+        shell: python
+        run: |
+          import base64
+          import hashlib
+          import hmac
+          import ipaddress
+          import os
+          import re
+          import struct
+          import subprocess
+          import tempfile
+          from pathlib import Path
+          
+          # Only the configured, cryptographically pinned SSH host may be contacted.
+          REMOTE = ("printf 'SYMBIOVITA_SSH_CONNECTION=OK\\n'; "
+                    "if test -d \"$HOME\" && test -r \"$HOME\" && test -x \"$HOME\"; "
+                    "then printf 'SYMBIOVITA_HOME_READABLE=yes\\n'; else printf 'SYMBIOVITA_HOME_READABLE=no\\n'; fi")
+
+          class PreflightError(Exception):
+              pass
+          
+          def validate(env):
+              host, user, password, fingerprint = tuple(
+                  env.get(name, "") for name in
+                  ("SSH_HOST", "SSH_USER", "SSH_PASSWORD", "SSH_FINGERPRINT"))
+              if not all((host, user, password, fingerprint)):
+                  raise PreflightError("Erforderliche SSH-Konfiguration fehlt")
+              try:
+                  ipaddress.ip_address(host)
+              except ValueError:
+                  label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+                  if len(host) > 253 or not re.fullmatch(label + r"(?:\." + label + r")*", host):
+                      raise PreflightError("SSH_HOST ungueltig")
+              if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", user):
+                  raise PreflightError("SSH_USER ungueltig")
+              if any(c in host for c in ("%", "\\", "\n", "\r")):
+                  raise PreflightError("SSH_HOST ungueltig")
+              if any(c in password for c in ("\n", "\r", "\x00")):
+                  raise PreflightError("SSH_PASSWORD ungueltig")
+              if not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", fingerprint):
+                  raise PreflightError("SSH_FINGERPRINT muss OpenSSH SHA256 sein")
+              port_text = env.get("SSH_PORT") or "22"
+              if not re.fullmatch(r"[0-9]{1,5}", port_text) or not 1 <= int(port_text) <= 65535:
+                  raise PreflightError("SSH_PORT ungueltig")
+              return host, user, password, fingerprint, int(port_text)
+          
+          def ed25519_blob(key):
+              try:
+                  raw = base64.b64decode(key, validate=True)
+                  if base64.b64encode(raw).decode("ascii") != key:
+                      raise ValueError()
+                  # RFC 8709: string "ssh-ed25519", string of exactly 32 octets.
+                  if (len(raw) != 51 or struct.unpack(">I", raw[:4])[0] != 11
+                      or raw[4:15] != b"ssh-ed25519"
+                      or struct.unpack(">I", raw[15:19])[0] != 32):
+                      raise ValueError()
+                  return raw
+              except (ValueError, struct.error):
+                  raise PreflightError("Ungueltiger ED25519-Hostschluessel") from None
+          
+          def pinned_host_key(scan, fingerprint):
+              lines = [line.split() for line in scan.splitlines()
+                       if line.strip() and not line.startswith("#")]
+              if not lines or any(len(parts) != 3 or parts[1] != "ssh-ed25519"
+                                  for parts in lines):
+                  raise PreflightError("Kein eindeutiger ED25519-Hostschluessel")
+              keys = {parts[2] for parts in lines}
+              if len(keys) != 1:
+                  raise PreflightError("Uneinheitliche ED25519-Hostschluessel")
+              key = keys.pop()
+              actual = "SHA256:" + base64.b64encode(
+                  hashlib.sha256(ed25519_blob(key)).digest()).decode("ascii").rstrip("=")
+              if not hmac.compare_digest(actual, fingerprint):
+                  raise PreflightError("SSH-Hostidentitaet nicht bestaetigt")
+              return key
+          
+          def run_checked(argv, env, timeout):
+              # Do not log subprocess arguments, errors, remote banners or credentials.
+              try:
+                  result = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL,
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                          text=True, encoding="utf-8", errors="replace",
+                                          timeout=timeout, start_new_session=True)
+              except (OSError, subprocess.TimeoutExpired):
+                  raise PreflightError("SSH-Pruefprozess nicht erfolgreich") from None
+              if result.returncode:
+                  raise PreflightError("SSH-Pruefprozess nicht erfolgreich")
+              return result.stdout
+          
+          
+          def probe(env, run=run_checked):
+              host, user, password, fingerprint, port = validate(env)
+              if port != 22:
+                  raise PreflightError("SYMBIOVITA Zielaccount stimmt nicht")
+              if password.strip().upper() in {"PLACEHOLDER", "NOT_CONFIGURED", "PENDING", "TBD"}:
+                  raise PreflightError("SYMBIOVITA SSH-Konfiguration noch nicht einsatzbereit")
+              clean = {"PATH": os.defpath + ":/usr/local/bin", "LANG": "C"}
+              try:
+                  scan = run(["ssh-keyscan", "-T", "8", "-p", str(port),
+                              "-t", "ed25519", host], clean, 15)
+              except PreflightError:
+                  raise PreflightError("SYMBIOVITA Hostschluessel nicht erreichbar") from None
+              key = pinned_host_key(scan, fingerprint)
+              with tempfile.TemporaryDirectory(prefix="symbiovita-ssh-") as directory:
+                  path = Path(directory)
+                  hosts = path / "known_hosts"
+                  hosts.write_text(f"{host} ssh-ed25519 {key}\n", encoding="ascii")
+                  hosts.chmod(0o600)
+                  askpass = path / "askpass.py"
+                  askpass.write_text(
+                      "#!/usr/bin/python3\nimport os\n"
+                      "print(os.environ['SYMBIOVITA_ASKPASS_PASSWORD'])\n",
+                      encoding="utf-8")
+                  askpass.chmod(0o700)
+                  auth = dict(clean, SSH_ASKPASS=str(askpass), SSH_ASKPASS_REQUIRE="force",
+                              DISPLAY="symbiovita-readonly", SYMBIOVITA_ASKPASS_PASSWORD=password)
+                  argv = ["ssh", "-F", "/dev/null", "-T", "-p", str(port), "-l", user,
+                          "-o", "StrictHostKeyChecking=yes",
+                          "-o", f"UserKnownHostsFile={hosts}",
+                          "-o", "GlobalKnownHostsFile=/dev/null",
+                          "-o", "HostKeyAlgorithms=ssh-ed25519",
+                          "-o", "UpdateHostKeys=no", "-o", "CheckHostIP=no",
+                          "-o", "PasswordAuthentication=yes",
+                          "-o", "PreferredAuthentications=password",
+                          "-o", "PubkeyAuthentication=no",
+                          "-o", "KbdInteractiveAuthentication=no",
+                          "-o", "NumberOfPasswordPrompts=1",
+                          "-o", "BatchMode=no", "-o", "ConnectTimeout=10",
+                          "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no",
+                          "-o", "ForwardX11=no", "-o", "PermitLocalCommand=no",
+                          host, REMOTE]
+                  try:
+                      output = run(argv, auth, 45)
+                  except PreflightError:
+                      raise PreflightError("SYMBIOVITA SSH-Anmeldung oder Sitzung nicht erfolgreich") from None
+              lines = set(line.strip() for line in output.splitlines())
+              if "SYMBIOVITA_SSH_CONNECTION=OK" not in lines:
+                  raise PreflightError("SYMBIOVITA SSH-Erfolgsmarker fehlt")
+              flags = lines & {"SYMBIOVITA_HOME_READABLE=yes", "SYMBIOVITA_HOME_READABLE=no"}
+              if len(flags) != 1:
+                  raise PreflightError("SYMBIOVITA Lesezugriff nicht eindeutig")
+              return ["SYMBIOVITA_HOST_FINGERPRINT=OK", "SYMBIOVITA_SSH_CONNECTION=OK", next(iter(flags))]
+          
+          def diagnostics(env):
+              # No values, lengths, substrings, hashes, or network activity.
+              def yn(value):
+                  return "yes" if value else "no"
+              report = ["SYMBIOVITA_SECRET_DIAGNOSTICS=ONLY"]
+              for field in ("SSH_HOST", "SSH_USER", "SSH_PASSWORD", "SSH_FINGERPRINT"):
+                  value = env.get(field, "")
+                  stripped = value.strip()
+                  report.extend([
+                      f"{field}_PRESENT={yn(bool(value))}",
+                      f"{field}_EDGE_WHITESPACE={yn(value != stripped)}",
+                      f"{field}_INNER_WHITESPACE={yn(any(c.isspace() for c in stripped))}",
+                      f"{field}_CONTROL_CHAR={yn(any(c in value for c in (chr(0), chr(10), chr(13), chr(9))))}",
+                  ])
+                  if field == "SSH_FINGERPRINT":
+                      report.append(f"{field}_SHA256_FORMAT_RAW={yn(bool(re.fullmatch(r'SHA256:[A-Za-z0-9+/]{43}', value)))}")
+                      report.append(f"{field}_SHA256_FORMAT_AFTER_TRIM={yn(bool(re.fullmatch(r'SHA256:[A-Za-z0-9+/]{43}', stripped)))}")
+              return report
+          
+          def selected_probe(env):
+              scope = env.get("SYMBIOVITA_PROBE_SCOPE") or "connection"
+              if scope == "diagnostics":
+                  return diagnostics(env)
+              if scope == "connection":
+                  return probe(env)
+              raise PreflightError("Nicht freigegebener SYMBIOVITA-Pruefumfang")
+          
+          if __name__ == "__main__":
+              try:
+                  for line in selected_probe(os.environ):
+                      print(line)
+              except PreflightError as exc:
+                  print("SYMBIOVITA_SSH_CONNECTION=BLOCKED")
+                  print(str(exc))
+                  raise SystemExit(1) from None
