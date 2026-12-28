@@ -23,10 +23,10 @@ jobs:
       - name: SYMBIOVITA Hostfingerabdruck und SSH-Lesezugang pruefen
         env:
           SYMBIOVITA_PROBE_SCOPE: ${{ inputs.scope }}
-          SSH_HOST: ${{ secrets.SYMBIOVITA_GROUP_TMM_MCP_SERVER_SSH_HOST }}
-          SSH_USER: ${{ secrets.SYMBIOVITA_GROUP_TMM_MCP_SERVER_SSH_USER }}
-          SSH_PASSWORD: ${{ secrets.SYMBIOVITA_GROUP_TMM_MCP_SERVER_SSH_PASSWORD }}
-          SSH_FINGERPRINT: ${{ secrets.SYMBIOVITA_GROUP_TMM_MCP_SERVER_SSH_FINGERPRINT }}
+          SSH_HOST: ${{ secrets.SYMBIOVITA_SSH_HOST_TMM_MCP_SERVER }}
+          SSH_USER: ${{ secrets.SYMBIOVITA_SSH_USER_TMM_MCP_SERVER }}
+          SSH_PASSWORD: ${{ secrets.SYMBIOVITA_SSH_PASSWORD_TMM_MCP_SERVER }}
+          SSH_FINGERPRINT: ${{ secrets.SYMBIOVITA_SSH_FINGERPRINT_TMM_MCP_SERVER }}
         shell: python
         run: |
           import base64
